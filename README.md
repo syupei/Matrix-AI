@@ -2,11 +2,11 @@
 
 一组中文专业工作方法与协作规则，包含共同基础、项目管理与前台，以及产品、内容设计、交互与视觉设计、代码工程和质量工程等专业。可在单个对话中使用，也可按项目需要配置多个专业实例；关键决定由人掌握。
 
-[下载 Matrix-AI 0.38](https://github.com/syupei/Matrix-AI/releases/tag/matrix-ai-v0.38) · [本版变化与已知限制](release-notes/matrix-ai-v0.38.md) · [版本目录](releases.json) · [下载核对](SHA256SUMS)
+[下载 Matrix-AI 0.40](https://github.com/syupei/Matrix-AI/releases/tag/matrix-ai-v0.40) · [本版变化与已知限制](release-notes/matrix-ai-v0.40.md) · [版本目录](releases.json) · [下载核对](SHA256SUMS)
 
 ## 安装与开始使用
 
-完整包与可阅读的规则、技能、模板及运行脚本位于 [products/matrix-ai-v0.38/](products/matrix-ai-v0.38/)。请先阅读 [START](products/matrix-ai-v0.38/START.md)。需要 Python 3.10 或更高版本；本版不提供 Windows 支持。
+完整包与可阅读的规则、技能、模板及运行脚本位于 [products/matrix-ai-v0.40/](products/matrix-ai-v0.40/)。请先阅读 [START](products/matrix-ai-v0.40/START.md)。需要 Python 3.10 或更高版本；本版不提供 Windows 支持。
 
 将完整包解压后，在包目录运行：
 
@@ -21,7 +21,7 @@ python3 install.py --target "<新项目路径>" --apply
 
 ## 使用注意
 
-请阅读[本版说明中的使用注意和已知限制](release-notes/matrix-ai-v0.38.md)。通知完整性、已有确认的接续、专业边界、设计与实现的核对，以及关键风险与发布决定仍需要人工把关。本版不提供美术专业与图像生成接口。
+请阅读[本版说明中的使用注意和已知限制](release-notes/matrix-ai-v0.40.md)。新需求的接入检查、已有确认的接续、团队模式的平台接入验收，以及关键风险与发布决定仍需要人工把关。本版不提供美术专业与图像生成接口。
 
 ## 旧版本
 
