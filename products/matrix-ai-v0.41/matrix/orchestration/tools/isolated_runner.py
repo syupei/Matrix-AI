@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""Reference macOS write boundary. Kernel policy applies to every descendant/tool.
+
+Only the instance workspace and its temporary runtime cache are writable. This is
+not read confidentiality, network isolation, or protection from a hostile host.
+Other operating systems must provide an equivalent runner and conformance evidence.
+"""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import uuid
+import signal
+import stat
+import subprocess
+import tempfile
+import time
+import unicodedata
+
+
+def directory_status(path):
+    """Return lstat for a real directory, or None if the entry is absent."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError('workspace links rejected: real directory required')
+    return info
+
+
+def ensure_directory(path):
+    if directory_status(path) is None:
+        path.mkdir(parents=True, exist_ok=True)
+        directory_status(path)
+    return path
+
+
+def instance_directory(root, iid):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', iid):
+        raise ValueError('simple instance id required')
+    path = root
+    for name in ('management', 'instances', iid):
+        path = ensure_directory(path / name)
+    if not path.resolve(strict=True).is_relative_to(root):
+        raise ValueError('workspace escapes project')
+    return path
+
+
+def clear_finished_group(record):
+    """Under the instance lock, discard a record only for a known dead group."""
+    try:
+        fd = os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return True
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 512:
+            return False
+        try:
+            data = json.loads(os.read(fd, 512))
+        except ValueError:
+            return False
+    finally:
+        os.close(fd)
+    if not isinstance(data, dict) or any(type(data.get(key)) is not int or data[key] <= 0
+                                         for key in ('pgid', 'started_at_ns')):
+        return False
+    try:
+        os.killpg(data['pgid'], 0)
+    except ProcessLookupError:
+        record.unlink()
+        return True
+    except (PermissionError, OverflowError):
+        pass  # Unknown liveness must preserve the workspace too.
+    return False
+
+
+@contextmanager
+def instance_lock(root, iid):
+    import fcntl
+
+    path = instance_directory(root, iid) / '.runner.lock'
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError('invalid instance lock file')
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError('instance busy') from error
+        record = path.with_name('.runner-process.json')
+        if not clear_finished_group(record):
+            raise ValueError(f'instance busy: verify the previous host group has exited before removing {record}')
+        try:
+            yield record
+        finally:
+            clear_finished_group(record)
+    finally:
+        # Keep the directory entry so all contenders lock the same inode.
+        os.close(fd)
+
+
+def safe_workspace(root, iid, *, fresh_state=False):
+    if type(fresh_state) is not bool:
+        raise ValueError('invalid state configuration')
+    root = root.resolve()
+    path = ensure_directory(instance_directory(root, iid) / 'workspace')
+    if not path.resolve(strict=True).is_relative_to(root):
+        raise ValueError('workspace escapes project')
+    private = path / 'private'
+    directory_status(private)
+    state = directory_status(private / 'runner-state')
+
+    # Only links strictly inside the real state directory can be discarded.
+    pending = [(path, False)]
+    while pending:
+        directory, in_state = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    is_state = state is not None and os.path.samestat(info, state)
+                    pending.append((entry.path, in_state or is_state))
+                elif stat.S_ISLNK(info.st_mode):
+                    if not (fresh_state and in_state):
+                        raise ValueError('workspace links rejected')
+                elif stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+                    raise ValueError('workspace links rejected')
+    for name in ('private', 'public'):
+        (path / name).mkdir(exist_ok=True)
+    return path
+
+
+def policy(workspace):
+    if platform.system() != 'Darwin' or not Path('/usr/bin/sandbox-exec').exists():
+        raise ValueError('reference write isolation unsupported on this system')
+    # link creation is denied even inside workspace: do not introduce a writable alias
+    # to a protected inode. Symlink writes remain subject to the resolved kernel path.
+    return ('(version 1)\n(allow default)\n(deny file-write*)\n'
+            '(allow file-write* (subpath '+json.dumps(str(workspace))+'))\n'
+            '(allow file-write-data (literal "/dev/null") (literal "/dev/tty"))\n'
+            '(deny file-link)\n')
+
+
+def reject_state_links(path, state):
+    """Check each component before it is followed, including indirect host aliases."""
+    if state is None:
+        return
+    current = Path(path.anchor)
+    pending = list(reversed(path.parts[1:]))
+    hops = 0
+    while pending:
+        part = pending.pop()
+        if part == '..':
+            current = current.parent
+            continue
+        entry = current / part
+        try:
+            info = entry.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            # Preserve later .. components; the caller checks actual existence.
+            current = entry
+            continue
+        if not stat.S_ISLNK(info.st_mode):
+            current = entry
+            continue
+        if any(os.path.samestat(parent.stat(), state) for parent in (current, *current.parents)):
+            raise ValueError('runner path uses a disposable state link')
+        hops += 1
+        if hops > 40:
+            raise ValueError('too many links in runner path')
+        target = entry.readlink()
+        if target.is_absolute():
+            current = Path(target.anchor)
+            pending.extend(reversed(target.parts[1:]))
+        else:
+            pending.extend(reversed(target.parts))
+
+
+def runner_executable(name, cwd, unset, state):
+    if os.path.dirname(name):
+        # Path would strip a trailing slash or '/.' before the kernel sees it.
+        candidate = os.path.join(cwd, name)
+        reject_state_links(Path(candidate), state)
+        os.stat(candidate)
+        return shutil.which(candidate)
+    path = os.defpath if 'PATH' in unset else os.environ.get('PATH', os.defpath)
+    # Subprocess searches relative PATH entries from the child's working directory.
+    for directory in path.split(os.pathsep):
+        candidate = cwd / directory / name
+        reject_state_links(candidate, state)
+        executable = shutil.which(str(candidate))
+        if executable:
+            return executable
+    return None
+
+
+def executable_snapshot(name, cwd, unset, state):
+    path = runner_executable(name, cwd, unset, state)
+    if path is None:
+        return None
+
+    def identity(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    try:
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        stamp = identity(info)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except PermissionError:
+            # Some registered programs are executable but not readable.
+            return path, stamp, None
+        with os.fdopen(fd, 'rb') as stream:
+            if identity(os.fstat(fd)) != stamp:
+                raise ValueError('runner executable changed')
+            digest = hashlib.sha256()
+            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(block)
+        if identity(os.stat(path)) != stamp:
+            raise ValueError('runner executable changed')
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return path, stamp, digest.digest()
+
+
+def command_template(root, workspace, argv, template, model=None, effort=None):
+    """Expand only trusted controller configuration; no shell or task-supplied argv."""
+    cfg = template or {}
+    args = cfg.get('argv', argv)
+    if not isinstance(args, list) or not args or not all(isinstance(x, str) for x in args) or not args[0]:
+        raise ValueError('registered runner argv required')
+    values = {'project': str(root), 'workspace': str(workspace), 'instance': workspace.parent.name,
+              'state': str(workspace / 'private/runner-state'), 'log': str(workspace / 'private/runner-log'),
+              'model': model, 'effort': effort}
+    def expand(text):
+        if not isinstance(text, str):
+            raise ValueError('template values must be strings')
+        def replace(match):
+            key = match[1]
+            if key not in values or not isinstance(values[key], str) or not values[key]:
+                raise ValueError('missing or unknown template value: ' + key)
+            return values[key]
+        return re.sub(r'\{([A-Za-z_][A-Za-z0-9_]*)\}', replace, text)
+    cwd = Path(expand(cfg.get('cwd', '{project}')))
+    if not cwd.is_absolute():
+        cwd = root / cwd
+    if cfg.get('fresh_state') is True:
+        reject_state_links(cwd, directory_status(workspace / 'private/runner-state'))
+    cwd = cwd.resolve()
+    if not cwd.is_dir() or not cwd.is_relative_to(root):
+        raise ValueError('runner cwd must be an existing project directory')
+    unset = cfg.get('unset_env', [])
+    if not isinstance(unset, list) or not all(isinstance(x, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', x) for x in unset):
+        raise ValueError('unset_env must contain environment variable names')
+    prefix = cfg.get('prepend_paths', False)
+    if type(prefix) is not bool:
+        raise ValueError('prepend_paths must be boolean')
+    return [expand(x) for x in args], cwd, unset, prefix
+
+
+def check_forbidden(directory, names):
+    if not names or directory_status(directory) is None:
+        return
+    def folded(name):
+        return unicodedata.normalize('NFD', unicodedata.normalize('NFD', name).casefold())
+
+    forbidden = {folded(name) for name in names}
+    pending = [directory]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if folded(entry.name) in forbidden:
+                    raise ValueError('forbidden state file present')
+                if stat.S_ISDIR(entry.stat(follow_symlinks=False).st_mode):
+                    pending.append(entry.path)
+
+
+def overlaps_state(source, state, state_info):
+    source = source.resolve(strict=True)
+    state = state.resolve()
+    if source.is_relative_to(state) or state.is_relative_to(source):
+        return True
+    # resolve() can retain a different spelling for the same directory.
+    source_info = source.stat()
+    if any(os.path.samestat(parent.stat(), source_info) for parent in state.parents):
+        return True
+    return state_info is not None and any(os.path.samestat(parent.stat(), state_info)
+                                           for parent in (source, *source.parents))
+
+
+def prepare_state(workspace, cfg, unset, run_id):
+    state = workspace / 'private/runner-state'
+    dirs = {'{state}': state, '{log}': workspace / 'private/runner-log', '{workspace}': workspace}
+    settings = cfg.get('set_env', {})
+    reserved = set(unset) | {'TMPDIR', 'TMP', 'TEMP', 'HOME', 'PATH'}
+    if not isinstance(settings, dict) or any(
+            not isinstance(key, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key)
+            or key in reserved or not isinstance(value, str) or value not in dirs
+            for key, value in settings.items()):
+        raise ValueError('invalid set_env')
+    fresh = cfg.get('fresh_state', False)
+    names = cfg.get('forbidden_state_files', [])
+    if type(fresh) is not bool or not isinstance(names, list) or not all(
+            isinstance(n, str) and n not in {'', '.', '..'} and Path(n).name == n for n in names):
+        raise ValueError('invalid state configuration')
+    paths = cfg.get('quarantine_paths', [])
+    if not isinstance(paths, list) or not all(isinstance(p, str) and Path(p).parts
+            and not Path(p).is_absolute() and '..' not in Path(p).parts
+            and Path(p) not in (Path('private'), Path('public'))
+            and Path(p).parts[:2] not in {('private', 'quarantine'), ('private', 'runner-state'),
+                                          ('private', 'runner-log')} for p in paths):
+        raise ValueError('invalid quarantine_paths')
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', run_id):
+        raise ValueError('invalid quarantine run id')
+    check_forbidden(state, set(names))
+    state_info = directory_status(state)
+    targets = []
+    for name in paths:
+        source = workspace / name
+        reject_state_links(source, state_info)
+        if source.exists():
+            if overlaps_state(source, state, state_info):
+                raise ValueError('quarantine directory overlaps runner state')
+            targets.append(source)
+    dest = workspace / 'private/quarantine' / run_id
+    if targets and (dest.exists() or len(set(targets)) != len(targets)
+                    or any(not p.is_dir() or set(p.parents).intersection(targets) for p in targets)):
+        raise ValueError('ambiguous quarantine directories')
+    moved = []
+    for path in targets:
+        target = dest / path.relative_to(workspace)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        path.rename(target)
+        moved.append(str(target.relative_to(workspace)))
+    if fresh:
+        if not shutil.rmtree.avoids_symlink_attacks:
+            raise ValueError('symlink-safe state removal unavailable')
+        if directory_status(state.parent) is None:
+            raise ValueError('private directory missing')
+        if directory_status(state) is not None:
+            shutil.rmtree(state)
+        state.mkdir()
+    for value in settings.values():
+        dirs[value].mkdir(exist_ok=True)
+    return {key: str(dirs[value]) for key, value in settings.items()}, set(names), moved
+
+
+def run(project, iid, argv, prompt='', timeout=180, stdout=None, stderr=None, started=None, cancelled=None,
+        adapter='kernel', model=None, effort=None, template=None, run_id=None, prepared=None):
+    root = Path(project).resolve()
+    if adapter not in {'kernel', 'command-template'}:
+        raise ValueError('unknown isolation adapter')
+    if adapter == 'command-template' and not isinstance(template, dict):
+        raise ValueError('command-template adapter requires trusted runner configuration')
+    cfg = template or {}
+    fresh = cfg.get('fresh_state', False)
+    with instance_lock(root, iid) as process_record:
+        workspace = safe_workspace(root, iid, fresh_state=fresh)
+        command, cwd, unset, _ = command_template(root, workspace, argv, template, model, effort)
+        state = directory_status(workspace / 'private/runner-state') if fresh else None
+        selected = executable_snapshot(command[0], cwd, unset, state)
+        if selected is None:
+            raise FileNotFoundError('runner executable not found: ' + command[0])
+        env_values, forbidden, moved = prepare_state(workspace, template or {}, unset, run_id or uuid.uuid4().hex)
+        if moved and prepared:
+            prepared(moved)
+        command, cwd, unset, prefix = command_template(root, workspace, argv, template, model, effort)
+        safe_workspace(root, iid)
+        state = directory_status(workspace / 'private/runner-state') if fresh else None
+        try:
+            current = executable_snapshot(command[0], cwd, unset, state)
+        except OSError as error:
+            raise ValueError('runner executable changed') from error
+        if current != selected:
+            raise ValueError('runner executable changed')
+        if not os.path.dirname(command[0]):
+            command[0] = selected[0]
+        if prefix:
+            prompt = 'Project root for reading and project-relative evidence paths: ' + str(root) + '\nYour writable workspace: ' + str(workspace) + '\n' + prompt
+        with tempfile.TemporaryDirectory(prefix='.runtime-', dir=workspace / 'private') as cache:
+            if adapter == 'kernel':
+                profile = Path(cache) / 'boundary.sb'
+                profile.write_text(policy(workspace), encoding='utf-8')
+                command = ['/usr/bin/sandbox-exec', '-f', str(profile), *command]
+            # A command-template adapter relies on the configured host's tested native boundary.
+            env = dict(os.environ, TMPDIR=cache, TMP=cache, TEMP=cache)
+            for name in unset:
+                env.pop(name, None)
+            env.update(env_values)
+            # An empty reservation survives controller death between spawn and recording the pgid.
+            with process_record.open('x', encoding='ascii') as record:
+                started_at = time.time_ns()
+                try:
+                    proc = subprocess.Popen(command, cwd=cwd,
+                                            stdin=subprocess.PIPE,stdout=stdout or subprocess.PIPE,stderr=stderr or subprocess.PIPE,
+                                            text=True,env=env,start_new_session=True)
+                except OSError:
+                    process_record.unlink()  # Popen failed to start the host.
+                    raise
+                try:
+                    json.dump({'pgid': proc.pid, 'started_at_ns': started_at}, record)
+                    record.flush()
+                    if started:
+                        started(proc.pid)
+                    end = time.monotonic() + timeout
+                    first = True
+                    while True:
+                        if cancelled and cancelled():
+                            raise subprocess.TimeoutExpired(argv, timeout)
+                        left = end - time.monotonic()
+                        if left <= 0:
+                            raise subprocess.TimeoutExpired(argv, timeout)
+                        try:
+                            out,err=proc.communicate(prompt if first else None,timeout=min(left,0.5))
+                            break
+                        except subprocess.TimeoutExpired:
+                            first = False
+                    try:
+                        os.killpg(proc.pid,signal.SIGKILL)  # descendants cannot outlive the reported exit
+                    except ProcessLookupError:
+                        pass
+                    check_forbidden(workspace, forbidden)
+                    return {'exit_code':proc.returncode,'stdout':out,'stderr':err,'pid':proc.pid,'stopped':True,'timed_out':False}
+                except (subprocess.TimeoutExpired,KeyboardInterrupt):
+                    try:
+                        os.killpg(proc.pid,signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        out,err=proc.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(proc.pid,signal.SIGKILL)
+                        out,err=proc.communicate()
+                    # The parent may exit promptly while a descendant ignores TERM
+                    # and closes its inherited pipes. Reap that group before declaring
+                    # the run stopped, even when communicate() has already returned.
+                    try:
+                        os.killpg(proc.pid,signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    check_forbidden(workspace, forbidden)
+                    return {'exit_code':proc.returncode,'stdout':out,'stderr':err,'pid':proc.pid,'stopped':True,'timed_out':True}
+                except BaseException:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.communicate()
+                    raise
+
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--project',required=True);p.add_argument('--instance',required=True)
+    p.add_argument('--timeout',type=int,default=180);p.add_argument('argv',nargs=argparse.REMAINDER)
+    a=p.parse_args()
+    import sys
+    argv=a.argv[1:] if a.argv[:1]==['--'] else a.argv
+    if not argv:p.error('runner argv required')
+    result=run(a.project,a.instance,argv,sys.stdin.read(),a.timeout)
+    print(json.dumps(result,ensure_ascii=False))
+    return 0 if result['exit_code']==0 else 1
+
+
+if __name__=='__main__':raise SystemExit(main())

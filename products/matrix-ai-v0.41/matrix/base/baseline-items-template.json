@@ -1,0 +1,80 @@
+{
+  "record": {
+    "scope": "<范围>",
+    "person": "<决定人>",
+    "items": {
+      "goal": {
+        "state": "missing"
+      },
+      "object": {
+        "state": "missing"
+      },
+      "behavior": {
+        "state": "missing"
+      },
+      "experience": {
+        "state": "missing"
+      },
+      "acceptance": {
+        "state": "missing"
+      }
+    }
+  },
+  "confirmed": {
+    "state": "confirmed",
+    "path": "product/example-v1.md",
+    "sha256": "<成果摘要>",
+    "anchor": "<成果原句>",
+    "prior": {
+      "path": "records/approval.md",
+      "sha256": "<原件摘要>",
+      "person": "<确认人>",
+      "date": "<日期>",
+      "quote": "<确认原话>",
+      "subject": "<所指成果>",
+      "scope": "<范围>",
+      "version": "v1"
+    }
+  },
+  "register": {
+    "page": {
+      "path": "<封存页引用>",
+      "sha256": "<摘要>"
+    },
+    "response": "<答复记录>",
+    "person": "<决定人>",
+    "approved": [
+      "<范围>"
+    ],
+    "reviews": {
+      "<范围>": {
+        "outcome": "pass",
+        "reviewer": "<产品审阅人>",
+        "conclusion": "<核对结论>",
+        "items": {
+          "goal": {
+            "outcome": "missing",
+            "basis": "<核对依据>"
+          },
+          "object": {
+            "outcome": "missing",
+            "basis": "<核对依据>"
+          },
+          "behavior": {
+            "outcome": "missing",
+            "basis": "<核对依据>"
+          },
+          "experience": {
+            "outcome": "missing",
+            "basis": "<核对依据>"
+          },
+          "acceptance": {
+            "outcome": "missing",
+            "basis": "<核对依据>"
+          }
+        },
+        "same_instance": true
+      }
+    }
+  }
+}
