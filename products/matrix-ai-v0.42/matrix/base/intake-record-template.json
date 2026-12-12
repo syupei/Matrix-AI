@@ -1,0 +1,14 @@
+{
+  "schema": "matrix-intake/1",
+  "role": "product",
+  "current": "P-1",
+  "scope": [
+    "replace-with-actual-scope"
+  ],
+  "inputs": [],
+  "outputs": [],
+  "baseline": null,
+  "decision_ref": null,
+  "minor_ref": null,
+  "changes": []
+}

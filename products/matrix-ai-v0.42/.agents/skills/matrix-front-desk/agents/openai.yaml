@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目前台"
+  short_description: "主对话入口：回答问询、转交要求、带回结论与展示待决事项"
+  default_prompt: "请作为本项目前台，按我这句话办理"
