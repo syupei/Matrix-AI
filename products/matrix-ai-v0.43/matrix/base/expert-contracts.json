@@ -1,0 +1,47 @@
+{
+  "schema": "matrix-expert-contract/1",
+  "contract": 1,
+  "professions": {
+    "code-engineering": {
+      "revision": 1,
+      "sha256": "c5a2064c6b851a5cbc04d6d5d89e0b81de28f20d79f984cb7948f24cb4307605"
+    },
+    "content-design": {
+      "revision": 1,
+      "sha256": "6b189eb171cad1627c77704a1d9235716d1b9aff0209ca8351d81419d0978d3e"
+    },
+    "experience-design": {
+      "revision": 1,
+      "sha256": "64bc672a1ce79215d477f48caa273710c361b215d65c10fbd22081f762cdcb34"
+    },
+    "front-desk": {
+      "revision": 1,
+      "sha256": "1f7034d4d1a238ac391a75e6cc3430a136138c4368e0a6e9b2b0613a31c7ea02"
+    },
+    "product": {
+      "revision": 1,
+      "sha256": "f49920a98b2ab47bdc25028a326e181e74daa137d0911d5180cefe6e31e696f2"
+    },
+    "project-management": {
+      "revision": 1,
+      "sha256": "d68394a4946be1c4cf2f44a4d2230d28c0e40f161ee3545d93a94386f8772e4e"
+    },
+    "quality-engineering": {
+      "revision": 1,
+      "sha256": "41018d9eb96f7d0422ddf23ef66f60158710d89711b37e424135b96f60b53249"
+    }
+  },
+  "since": "matrix-ai/0.43",
+  "outside": {
+    "files": [
+      "orchestration/tools/expert_packages.py",
+      "orchestration/tools/isolated_runner.py",
+      "orchestration/EXPERT-IMPORT.md"
+    ],
+    "sha256": "ffbafe9951fc6dafea55accaef4d9693445b0ce5dd4f15616dddffdc10e64339"
+  },
+  "outside_review": {
+    "sha256": "ffbafe9951fc6dafea55accaef4d9693445b0ce5dd4f15616dddffdc10e64339",
+    "reason": "批 2c 台账迁移：expert_packages.py 读写任务库改走台账会话与固定操作（pm.session、tasks.task_events_after、LedgerError），不改专家对外的阶段、人审点、成果与记录格式、关卡和做法档，专家约定不变"
+  }
+}
