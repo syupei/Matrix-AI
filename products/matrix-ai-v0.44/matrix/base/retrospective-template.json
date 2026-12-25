@@ -1,0 +1,16 @@
+{
+  "retrospective": {
+    "schema": "retrospective/1",
+    "id": "R001",
+    "version": "v1",
+    "scope": ["导出"],
+    "report": {"path": "management/retrospectives/R001/v1/report.md", "sha256": "替换为本版报告摘要"},
+    "findings": [{"id": "F1", "scope": ["导出"], "status": "已证实", "source": "事件 19、交回 7", "summary": "交回未标明所用版本"}],
+    "actions": [{
+      "id": "A1", "finding": "F1", "action": "建议交回前对照批准版本号",
+      "recipient": "代码工程", "trigger": "下次导出前", "effort": "每批一次比对", "side_effect": "版本不明会暂停",
+      "decider": "项目负责人", "sample": "一份获准版和一份已撤回版",
+      "acceptance": "只交出获准版，撤回版被标记", "fallback": "若仍错版则撤回并核对读取来源"
+    }]
+  }
+}

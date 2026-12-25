@@ -1,6 +1,6 @@
 {
   "repository": "syupei/Matrix-AI",
-  "latest": "matrix-ai-v0.43",
+  "latest": "matrix-ai-v0.44",
   "releases": [
     {
       "tag": "product-agent-demo-kit-v0.1",
@@ -936,13 +936,30 @@
       "source_ref": "matrix-ai-v0.43",
       "manifest": "release-manifests/matrix-ai-v0.43.json",
       "notes": "release-notes/matrix-ai-v0.43.md",
-      "latest": true,
+      "latest": false,
       "archive_origin": "build",
       "assets": [
         {
           "name": "matrix-ai-v0.43.zip",
           "sha256": "1f395ca3367608ddf1cd900e402c3b3a79e8c5c748e6038dd342e12d008252b4",
           "bytes": 1298612
+        }
+      ]
+    },
+    {
+      "tag": "matrix-ai-v0.44",
+      "title": "matrix-ai-v0.44",
+      "source": "products/matrix-ai-v0.44",
+      "source_ref": "matrix-ai-v0.44",
+      "manifest": "release-manifests/matrix-ai-v0.44.json",
+      "notes": "release-notes/matrix-ai-v0.44.md",
+      "latest": true,
+      "archive_origin": "build",
+      "assets": [
+        {
+          "name": "matrix-ai-v0.44.zip",
+          "sha256": "a0749216ade1ceddc77d81ba8720a141f4db49bd3787e68fa2381fb5e693ee3f",
+          "bytes": 1564753
         }
       ]
     }
